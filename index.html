@@ -2783,14 +2783,14 @@ function buildWorkbookRekapNilaiMapel(mapelCode, kelas) {
                     }
 
                     if (col === rataColLetter || col === trenColLetter) {
-                        ws[cellRef].s.fill = { fgColor: { rgb: statusBgColor } };
-                        ws[cellRef].s.font = { 
-                            name: "Calibri", 
-                            sz: 11, 
-                            bold: true, 
-                            color: { rgb: isRed ? "C00000" : "000000" } 
-                        };
-                    }
+                ws[cellRef].s.fill = { fgColor: { rgb: statusBgColor } };
+                ws[cellRef].s.font = { 
+                    name: "Calibri", 
+                    sz: 11, 
+                    bold: true, 
+                    color: { rgb: isRed ? "C00000" : (isGreen ? "274E13" : "000000") } 
+                };
+            }
                 });
             });
 
