@@ -1560,7 +1560,25 @@ function getRataFromRow(row) {
             selKelasDl.innerHTML = htmlOptions;
         }
 
-        function prosesDownloadExcelGuruMapel() {
+        async function fetchExcelBufferFromGAS(mapelCode, kelas) {
+            const res = await fetch(`${API_URL}?action=exportExcelMapel&mapelCode=${encodeURIComponent(mapelCode)}&kelas=${encodeURIComponent(kelas)}`);
+            const json = await res.json();
+            if (json.status !== "success") {
+                throw new Error(json.message || "Gagal membuat file Excel di server!");
+            }
+
+            const byteCharacters = atob(json.base64);
+            const byteNumbers = new Array(byteCharacters.length);
+            for (let i = 0; i < byteCharacters.length; i++) {
+                byteNumbers[i] = byteCharacters.charCodeAt(i);
+            }
+            return {
+                fileName: json.fileName,
+                bytes: new Uint8Array(byteNumbers)
+            };
+        }
+
+        async function prosesDownloadExcelGuruMapel() {
             const mapelCode = document.getElementById("selectMapelDownload").value;
             const kelas = document.getElementById("selectKelasDownload").value;
 
@@ -1569,17 +1587,30 @@ function getRataFromRow(row) {
                 return;
             }
 
-            const wb = buildWorkbookRekapNilaiMapel(mapelCode, kelas);
-            if (!wb) {
-                showToast("Data siswa pada kelas tersebut tidak ditemukan!", "error");
-                return;
+            showLoadingOverlay("Membuat File Excel...", "Menyusun rumus dan aturan warna otomatis Excel.");
+
+            try {
+                const { fileName, bytes } = await fetchExcelBufferFromGAS(mapelCode, kelas);
+                const blob = new Blob([bytes], {
+                    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                });
+
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = fileName;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+
+                showToast("File Rekap Nilai Excel berhasil diunduh!", "success");
+            } catch (err) {
+                console.error(err);
+                showToast(err.message || "Gagal mengunduh file Excel dari server!", "error");
+            } finally {
+                hideLoadingOverlay();
             }
-
-            const mapelName = MASTER_MAPEL_NAME[mapelCode] || mapelCode;
-            const cleanMapel = mapelName.replace(/[^a-zA-Z0-9]/g, '_');
-            XLSX.writeFile(wb, `Rekap_Nilai_${cleanMapel}_Kelas_${kelas}.xlsx`);
-
-            showToast("File Rekap Nilai Excel berhasil diunduh!", "success");
         }
 
         // ============================================================
@@ -2589,383 +2620,108 @@ function getRataFromRow(row) {
         }
 
         // Helper pembentuk Workbook Excel Rekap Nilai Mapel (format identik menu Download Nilai)
-function buildWorkbookRekapNilaiMapel(mapelCode, kelas) {
-            const semAktif = masterData.config.SEMESTER_AKTIF || "1";
-            const mapelName = MASTER_MAPEL_NAME[mapelCode] || mapelCode;
-            const kolomLabels = getActiveKolomLabels();
-            const numCols = kolomLabels.length;
+// Fungsi Utama Download Massal Per Angkatan dalam bentuk Arsip ZIP
+        async function downloadMassalNilaiAngkatanZip() {
+            const angkatan = document.getElementById("selectAngkatanDownloadMassal").value;
+            const modeFilter = document.getElementById("selectFilterMapelAngkatan").value;
 
-            const listNilai = masterData.inputNilai.filter(r => 
-                String(r[3] || "").trim().toUpperCase() === String(mapelCode).trim().toUpperCase() &&
-                String(r[4] || "").trim() === String(semAktif).trim()
+            if (!angkatan) {
+                showToast("Silakan pilih Angkatan (X, XI, atau XII) terlebih dahulu!", "warning");
+                return;
+            }
+
+            if (typeof JSZip === "undefined") {
+                showToast("Library JSZip belum dimuat. Periksa koneksi internet Anda!", "error");
+                return;
+            }
+
+            const allKelasAngkatan = [...new Set(masterData.leger.slice(1).map(r => String(r[3] || "").trim()))]
+                .filter(k => {
+                    const match = k.toUpperCase().match(/^(XII|XI|X)\b/);
+                    return match && match[1] === angkatan.toUpperCase();
+                })
+                .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+
+            if (allKelasAngkatan.length === 0) {
+                showToast(`Tidak ditemukan data kelas untuk Angkatan ${angkatan}!`, "error");
+                return;
+            }
+
+            showLoadingOverlay(
+                `Mengemas Arsip Angkatan ${angkatan}...`,
+                `Menyiapkan daftar file untuk ${allKelasAngkatan.length} kelas. Mohon tunggu sebentar.`
             );
 
-            const listSiswaKelas = masterData.leger.slice(1).filter(r => String(r[3]).trim() === kelas);
-            if (listSiswaKelas.length === 0) return null;
+            try {
+                const zip = new JSZip();
+                const semAktif = masterData.config.SEMESTER_AKTIF || "1";
+                const allMapelCodes = Object.keys(MASTER_MAPEL_NAME);
+                const numCols = getActiveKolomLabels().length;
+                const antreanTugas = [];
 
-            const matchKelas = String(kelas).trim().toUpperCase().match(/^(XII|XI|X)/);
-            const prefixKelas = matchKelas ? matchKelas[0] : "";
-            const isKelasX = prefixKelas === "X";
+                for (const kelas of allKelasAngkatan) {
+                    const siswaKelasNisns = new Set(
+                        masterData.leger.slice(1)
+                            .filter(r => String(r[3]).trim() === kelas)
+                            .map(r => String(r[0] || "").replace(/^'/, "").trim().padStart(10, "0"))
+                    );
 
-            const totalSiswaSatuAngkatan = masterData.leger.slice(1).filter(r => {
-                const k = String(r[3] || "").trim().toUpperCase();
-                return k.startsWith(prefixKelas + "-") || k.startsWith(prefixKelas + " ") || k === prefixKelas;
-            }).length;
+                    for (const mapelCode of allMapelCodes) {
+                        if (modeFilter === "TERISI") {
+                            const adaNilaiDiKelasIni = masterData.inputNilai.some(r => {
+                                const rNisn = String(r[0] || "").replace(/^'/, "").trim().padStart(10, "0");
+                                const rMapel = String(r[3] || "").trim().toUpperCase();
+                                const rSem = String(r[4] || "").trim();
+                                if (!siswaKelasNisns.has(rNisn) || rMapel !== mapelCode.toUpperCase() || rSem !== String(semAktif)) {
+                                    return false;
+                                }
+                                const vals = extractNilaiArrayFromRow(r, numCols);
+                                return vals.some(v => v !== "" && v !== null && v !== undefined && parseFloat(v) > 0);
+                            });
 
-            const kuotaEligible = Math.ceil((totalSiswaSatuAngkatan || listSiswaKelas.length) * 0.4);
-
-            const startNilaiColLetter = getExcelColName(6);
-            const endNilaiColLetter = getExcelColName(6 + numCols - 1);
-            const rataColLetter = getExcelColName(6 + numCols);
-            const trenColLetter = getExcelColName(6 + numCols + 1);
-
-            const headers = ["NO", "NISN", "NAMA SISWA", "KELAS", "PERINGKAT ANGKATAN", "HISTORI RAPOR", ...kolomLabels, "RATA-RATA", "TREN"];
-            const dataExcel = [
-                [],
-                [`Rekap Nilai ${mapelName}`],
-                [`Kelas ${kelas}`],
-                [],
-                headers
-            ];
-
-            listSiswaKelas.forEach((s, idx) => {
-                const rowNum = idx + 6;
-                const nisn = String(s[0] || "").trim();
-                const nama = s[2];
-
-                const rankVal = parseInt(s[5]) || 0;
-                let rankText = "-";
-                if (!isKelasX && rankVal > 0) {
-                    const isEligible = rankVal <= kuotaEligible;
-                    rankText = `${rankVal}${isEligible ? " (Eligible)" : " (Reguler)"}`;
-                }
-
-                let histVal = 0;
-                for (let colIdx = 8; colIdx >= 4; colIdx--) {
-                    const val = parseFloat(s[colIdx]);
-                    if (!isNaN(val) && val > 0) {
-                        histVal = Math.round(val);
-                        break;
-                    }
-                }
-
-                const rowNilai = listNilai.find(r => String(r[0]).trim() === nisn);
-                const extractedVals = extractNilaiArrayFromRow(rowNilai, numCols).map(v => {
-                    const parsed = parseFloat(v);
-                    return (!isNaN(parsed) && v !== "" && v !== "-" && parsed > 0) ? parsed : "";
-                });
-
-                const strRumusRataRata = `IF(COUNT(${startNilaiColLetter}${rowNum}:${endNilaiColLetter}${rowNum})>0, ROUND(AVERAGE(${startNilaiColLetter}${rowNum}:${endNilaiColLetter}${rowNum}), 1), 0)`;
-                
-                let strRumusTren = "";
-                if (isKelasX) {
-                    strRumusTren = `IF(${rataColLetter}${rowNum}=0, "-", IF(OR(MIN(${startNilaiColLetter}${rowNum}:${endNilaiColLetter}${rowNum})<75, ${rataColLetter}${rowNum}<75), "❌", "✔"))`;
-                } else {
-                    strRumusTren = `IF(OR(${rataColLetter}${rowNum}=0, F${rowNum}=0), "-", IF((${rataColLetter}${rowNum}-F${rowNum})>0, CONCATENATE("▲ +", TEXT(${rataColLetter}${rowNum}-F${rowNum}, "0.0")), IF((${rataColLetter}${rowNum}-F${rowNum})<0, CONCATENATE("▼ ", TEXT(${rataColLetter}${rowNum}-F${rowNum}, "0.0")), "▬ 0.0")))`;
-                }
-
-                dataExcel.push([
-                    idx + 1,
-                    nisn,
-                    nama,
-                    kelas,
-                    rankText,
-                    histVal,
-                    ...extractedVals,
-                    { t: 'n', f: strRumusRataRata },
-                    { t: 's', f: strRumusTren }
-                ]);
-            });
-
-            const ws = XLSX.utils.aoa_to_sheet(dataExcel);
-
-            const borderThin = {
-                top: { style: "thin", color: { rgb: "000000" } },
-                bottom: { style: "thin", color: { rgb: "000000" } },
-                left: { style: "thin", color: { rgb: "000000" } },
-                right: { style: "thin", color: { rgb: "000000" } }
-            };
-
-            if (ws["A2"]) ws["A2"].s = { font: { name: "Calibri", sz: 14, bold: true } };
-            if (ws["A3"]) ws["A3"].s = { font: { name: "Calibri", sz: 12, bold: true } };
-
-            const colLetters = headers.map((_, idx) => getExcelColName(idx));
-
-            colLetters.forEach(col => {
-                const cellRef = `${col}5`;
-                if (ws[cellRef]) {
-                    const isColumnEF = (col === "E" || col === "F");
-                    ws[cellRef].s = {
-                        font: { name: "Calibri", sz: isColumnEF ? 9.5 : 11, bold: true, color: { rgb: "000000" } },
-                        fill: { fgColor: { rgb: "B4D5E5" } },
-                        alignment: { horizontal: "center", vertical: "center", wrapText: true },
-                        border: borderThin
-                    };
-                }
-            });
-
-            listSiswaKelas.forEach((s, idx) => {
-                const r = idx + 6;
-                const nisn = String(s[0] || "").trim();
-                const rowNilai = listNilai.find(rn => String(rn[0]).trim() === nisn);
-                
-                const rawExtracted = extractNilaiArrayFromRow(rowNilai, numCols);
-                const valsFilled = rawExtracted
-                    .map(v => parseFloat(v))
-                    .filter(v => !isNaN(v) && v > 0);
-
-                const allZeroOrEmpty = valsFilled.length === 0;
-                const avgRaw = !allZeroOrEmpty ? (valsFilled.reduce((a, b) => a + b, 0) / valsFilled.length) : 0;
-                const avg = parseFloat(avgRaw.toFixed(1));
-
-                let histVal = 0;
-                for (let colIdx = 8; colIdx >= 4; colIdx--) {
-                    const val = parseFloat(s[colIdx]);
-                    if (!isNaN(val) && val > 0) { histVal = Math.round(val); break; }
-                }
-
-                let isGreen = false;
-                let isRed = false;
-
-                if (isKelasX) {
-                    if (!allZeroOrEmpty && avg > 0) {
-                        const adaNilaiMerah = valsFilled.some(v => v < 75);
-                        if (!adaNilaiMerah && avg >= 75) {
-                            isGreen = true; // Tanda ✔ -> Hijau, Teks Hitam
-                        } else {
-                            isRed = true;   // Tanda ❌ -> Merah Muda
+                            if (!adaNilaiDiKelasIni) continue;
                         }
-                    }
-                } else {
-                    if (avg > 0 && histVal > 0) {
-                        const diff = parseFloat((avg - histVal).toFixed(1));
-                        if (diff > 0) {
-                            isGreen = true; // Tanda ▲ -> Hijau, Teks Hitam
-                        } else if (diff < 0) {
-                            isRed = true;   // Tanda ▼ -> Merah Muda
-                        }
+
+                        antreanTugas.push({ kelas, mapelCode });
                     }
                 }
 
-                let statusBgColor = "FFFFFF";
-                if (isGreen) statusBgColor = "D9EAD3";
-                else if (isRed) statusBgColor = "F4CCCC";
-
-                const rankVal = parseInt(s[5]) || 0;
-                const isEligible = !isKelasX && rankVal > 0 && rankVal <= kuotaEligible;
-
-                colLetters.forEach((col) => {
-                    const cellRef = `${col}${r}`;
-                    if (!ws[cellRef]) return;
-
-                    const isLeftAlign = (col === "C");
-                    const isColumnEF = (col === "E" || col === "F");
-
-                    ws[cellRef].s = {
-                        font: { name: "Calibri", sz: isColumnEF ? 9 : 11, color: { rgb: "000000" } },
-                        alignment: { horizontal: isLeftAlign ? "left" : "center", vertical: "center" },
-                        border: borderThin
-                    };
-
-                    if (col === "E") {
-                        if (isEligible) {
-                            ws[cellRef].s.fill = { fgColor: { rgb: "D9EAD3" } };
-                            ws[cellRef].s.font = { name: "Calibri", sz: 9, bold: true, color: { rgb: "274E13" } };
-                        } else {
-                            ws[cellRef].s.fill = { fgColor: { rgb: "FFF2CC" } };
-                            ws[cellRef].s.font = { name: "Calibri", sz: 9, bold: true, color: { rgb: "1F497D" } };
-                        }
-                    }
-
-                    if (col === "F") {
-                        ws[cellRef].s.fill = { fgColor: { rgb: "B4D5E5" } };
-                        ws[cellRef].s.font = { name: "Calibri", sz: 9, color: { rgb: "000000" } };
-                    }
-
-                    if (col === rataColLetter || col === trenColLetter) {
-                ws[cellRef].s.fill = { fgColor: { rgb: statusBgColor } };
-                ws[cellRef].s.font = { 
-                    name: "Calibri", 
-                    sz: 11, 
-                    bold: true, 
-                    color: { rgb: isRed ? "C00000" : (isGreen ? "274E13" : "000000") } 
-                };
-            }
-                });
-            });
-
-            // ============================================================
-    // CONDITIONAL FORMATTING DINAMIS EXCEL (BERUBAH OTOMATIS SAAT DIEDIT)
-    // ============================================================
-    const lastRow = listSiswaKelas.length + 5;
-    const rangeTarget = `${rataColLetter}6:${trenColLetter}${lastRow}`;
-
-    const ruleHijau = {
-        type: "expression",
-        priority: 1,
-        formula: isKelasX
-            ? [`AND($${rataColLetter}6>=75, MIN($${startNilaiColLetter}6:$${endNilaiColLetter}6)>=75)`]
-            : [`AND($${rataColLetter}6>0, $F6>0, $${rataColLetter}6>$F6)`],
-        style: {
-            fill: { type: "pattern", patternType: "solid", fgColor: { rgb: "D9EAD3" }, bgColor: { rgb: "D9EAD3" } },
-            font: { color: { rgb: "274E13" }, bold: true }
-        }
-    };
-
-    const ruleMerah = {
-        type: "expression",
-        priority: 2,
-        formula: isKelasX
-            ? [`AND($${rataColLetter}6>0, OR($${rataColLetter}6<75, MIN($${startNilaiColLetter}6:$${endNilaiColLetter}6)<75))`]
-            : [`AND($${rataColLetter}6>0, $F6>0, $${rataColLetter}6<$F6)`],
-        style: {
-            fill: { type: "pattern", patternType: "solid", fgColor: { rgb: "F4CCCC" }, bgColor: { rgb: "F4CCCC" } },
-            font: { color: { rgb: "C00000" }, bold: true }
-        }
-    };
-
-    const ruleNetral = {
-        type: "expression",
-        priority: 3,
-        formula: isKelasX
-            ? [`$${rataColLetter}6=0`]
-            : [`OR($${rataColLetter}6=0, $F6=0, $${rataColLetter}6=$F6)`],
-        style: {
-            fill: { type: "pattern", patternType: "solid", fgColor: { rgb: "FFFFFF" }, bgColor: { rgb: "FFFFFF" } },
-            font: { color: { rgb: "000000" }, bold: true }
-        }
-    };
-
-    ws['!conditionalFormatting'] = [
-        {
-            ref: rangeTarget,
-            rules: [ruleHijau, ruleMerah, ruleNetral]
-        }
-    ];
-    
-
-            ws['!cols'] = [
-                { wch: 6 },  // NO
-                { wch: 16 }, // NISN
-                { wch: 35 }, // NAMA
-                { wch: 10 }, // KELAS
-                { wch: 16 }, // PERINGKAT
-                { wch: 12 }, // HISTORI
-                ...kolomLabels.map(() => ({ wch: 11 })),
-                { wch: 14 }, // RATA-RATA
-                { wch: 10 }  // TREN
-            ];
-
-            const wb = XLSX.utils.book_new();
-            XLSX.utils.book_append_sheet(wb, ws, `Nilai ${kelas}`);
-            return wb;
-        }
-
-// Fungsi Utama Download Massal Per Angkatan dalam bentuk Arsip ZIP (WinRAR)
-async function downloadMassalNilaiAngkatanZip() {
-    const angkatan = document.getElementById("selectAngkatanDownloadMassal").value;
-    const modeFilter = document.getElementById("selectFilterMapelAngkatan").value;
-
-    if (!angkatan) {
-        showToast("Silakan pilih Angkatan (X, XI, atau XII) terlebih dahulu!", "warning");
-        return;
-    }
-
-    if (typeof JSZip === "undefined") {
-        showToast("Library JSZip belum dimuat. Periksa koneksi internet Anda!", "error");
-        return;
-    }
-
-    // Ambil seluruh kelas yang cocok dengan angkatan (misal: X-1..X-9 untuk angkatan X)
-    const allKelasAngkatan = [...new Set(masterData.leger.slice(1).map(r => String(r[3] || "").trim()))]
-        .filter(k => {
-            const match = k.toUpperCase().match(/^(XII|XI|X)\b/);
-            return match && match[1] === angkatan.toUpperCase();
-        })
-        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-
-    if (allKelasAngkatan.length === 0) {
-        showToast(`Tidak ditemukan data kelas untuk Angkatan ${angkatan}!`, "error");
-        return;
-    }
-
-    showLoadingOverlay(
-        `Mengemas Arsip Angkatan ${angkatan}...`,
-        `Sedang menyusun file Excel untuk ${allKelasAngkatan.length} kelas. Mohon tunggu sebentar.`
-    );
-
-    // Beri jeda singkat agar overlay loading sempat dirender browser
-    await new Promise(resolve => setTimeout(resolve, 100));
-
-    try {
-        const zip = new JSZip();
-        const semAktif = masterData.config.SEMESTER_AKTIF || "1";
-        const allMapelCodes = Object.keys(MASTER_MAPEL_NAME);
-        const numCols = getActiveKolomLabels().length;
-        let totalFileDibuat = 0;
-
-        for (const kelas of allKelasAngkatan) {
-            const folderKelas = zip.folder(`Kelas_${kelas}`);
-            const siswaKelasNisns = new Set(
-                masterData.leger.slice(1)
-                    .filter(r => String(r[3]).trim() === kelas)
-                    .map(r => String(r[0] || "").replace(/^'/, "").trim().padStart(10, "0"))
-            );
-
-            for (const mapelCode of allMapelCodes) {
-                if (modeFilter === "TERISI") {
-                    const adaNilaiDiKelasIni = masterData.inputNilai.some(r => {
-                        const rNisn = String(r[0] || "").replace(/^'/, "").trim().padStart(10, "0");
-                        const rMapel = String(r[3] || "").trim().toUpperCase();
-                        const rSem = String(r[4] || "").trim();
-                        if (!siswaKelasNisns.has(rNisn) || rMapel !== mapelCode.toUpperCase() || rSem !== String(semAktif)) {
-                            return false;
-                        }
-                        const vals = extractNilaiArrayFromRow(r, numCols);
-                        return vals.some(v => v !== "" && v !== null && v !== undefined && parseFloat(v) > 0);
-                    });
-
-                    if (!adaNilaiDiKelasIni) continue;
+                if (antreanTugas.length === 0) {
+                    hideLoadingOverlay();
+                    showToast(`Belum ada nilai yang terisi untuk Angkatan ${angkatan}!`, "warning");
+                    return;
                 }
 
-                const wb = buildWorkbookRekapNilaiMapel(mapelCode, kelas);
-                if (!wb) continue;
+                let totalFileDibuat = 0;
+                for (const tugas of antreanTugas) {
+                    totalFileDibuat++;
+                    showLoadingOverlay(
+                        `Mengemas Arsip Angkatan ${angkatan} (${totalFileDibuat}/${antreanTugas.length})...`,
+                        `Memproses ${MASTER_MAPEL_NAME[tugas.mapelCode] || tugas.mapelCode} - Kelas ${tugas.kelas}`
+                    );
 
-                const mapelName = MASTER_MAPEL_NAME[mapelCode] || mapelCode;
-                const cleanMapel = mapelName.replace(/[^a-zA-Z0-9]/g, '_');
-                const fileName = `Rekap_Nilai_${cleanMapel}_Kelas_${kelas}.xlsx`;
+                    const { fileName, bytes } = await fetchExcelBufferFromGAS(tugas.mapelCode, tugas.kelas);
+                    zip.folder(`Kelas_${tugas.kelas}`).file(fileName, bytes);
+                }
 
-                // Tulis workbook ke array buffer lalu masukkan ke folder kelas dalam arsip
-                const excelBuffer = XLSX.write(wb, { bookType: "xlsx", type: "array" });
-                folderKelas.file(fileName, excelBuffer);
-                totalFileDibuat++;
+                const contentBlob = await zip.generateAsync({ type: "blob" });
+                const downloadUrl = URL.createObjectURL(contentBlob);
+                const link = document.createElement("a");
+                link.href = downloadUrl;
+                link.download = `REKAP_NILAI_ANGKATAN_${angkatan}_SEM_${semAktif}.zip`;
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+                URL.revokeObjectURL(downloadUrl);
+
+                showToast(`Berhasil mengunduh arsip berisi ${totalFileDibuat} file Excel untuk Angkatan ${angkatan}!`, "success");
+            } catch (err) {
+                console.error(err);
+                showToast(err.message || "Terjadi kesalahan saat membuat arsip massal!", "error");
+            } finally {
+                hideLoadingOverlay();
             }
         }
-
-        if (totalFileDibuat === 0) {
-            hideLoadingOverlay();
-            showToast(`Belum ada nilai yang terisi untuk Angkatan ${angkatan}!`, "warning");
-            return;
-        }
-
-        const contentBlob = await zip.generateAsync({ type: "blob" });
-        const downloadUrl = URL.createObjectURL(contentBlob);
-        const link = document.createElement("a");
-        link.href = downloadUrl;
-        link.download = `REKAP_NILAI_ANGKATAN_${angkatan}_SEM_${semAktif}.zip`;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        URL.revokeObjectURL(downloadUrl);
-
-        showToast(`Berhasil mengunduh arsip berisi ${totalFileDibuat} file Excel untuk Angkatan ${angkatan}!`, "success");
-    } catch (err) {
-        console.error(err);
-        showToast("Terjadi kesalahan saat membuat arsip massal!", "error");
-    } finally {
-        hideLoadingOverlay();
-    }
-}
         
     </script>
 
