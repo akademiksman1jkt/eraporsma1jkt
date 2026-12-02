@@ -13,6 +13,9 @@
 
     <!-- SheetJS Library untuk Export File Excel .xlsx Asli -->
     <script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js"></script>
+
+    <!-- JSZip Library untuk Menggabungkan Banyak File Excel ke Dalam 1 Arsip -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
     
     <!-- FontAwesome Icons -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
@@ -544,6 +547,38 @@
                             </select>
                         </div>
                     </div>
+
+                    <!-- FITUR DOWNLOAD MASSAL REKAP NILAI PER ANGKATAN (ZIP / WINRAR) -->
+<div class="border-b border-slate-200 pb-5 space-y-4">
+    <h4 class="font-bold text-sm text-slate-800 flex items-center gap-2">
+        <i class="fa-solid fa-file-zipper text-amber-600"></i> Download Massal Rekap Nilai Per Angkatan (Arsip ZIP / WinRAR)
+    </h4>
+    <p class="text-xs text-slate-500">
+        Unduh seluruh file Excel rekap nilai (per Kelas &amp; per Mata Pelajaran) untuk satu angkatan sekaligus dalam satu file arsip terstruktur (folder per kelas) dengan format identik menu <b>Download Nilai</b>.
+    </p>
+
+    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+        <div>
+            <label class="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">Pilih Angkatan</label>
+            <select id="selectAngkatanDownloadMassal" class="w-full p-3 border-2 border-slate-300 rounded-xl bg-slate-50 font-bold text-sm outline-none focus:border-indigo-600">
+                <option value="">-- Pilih Angkatan --</option>
+                <option value="X">Kelas X (Fase E)</option>
+                <option value="XI">Kelas XI (Fase F)</option>
+                <option value="XII">Kelas XII (Fase F)</option>
+            </select>
+        </div>
+        <div>
+            <label class="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">Filter Mapel yang Diunduh</label>
+            <select id="selectFilterMapelAngkatan" class="w-full p-3 border-2 border-slate-300 rounded-xl bg-slate-50 font-bold text-sm outline-none focus:border-indigo-600">
+                <option value="TERISI">Hanya Mapel yang Sudah Ada Nilainya</option>
+                <option value="SEMUA">Semua Mapel (Termasuk Kosong)</option>
+            </select>
+        </div>
+        <button onclick="downloadMassalNilaiAngkatanZip()" class="w-full bg-amber-600 hover:bg-amber-700 active:scale-95 text-white font-bold px-5 py-3 rounded-xl text-sm shadow-lg shadow-amber-200 transition flex items-center justify-center gap-2">
+            <i class="fa-solid fa-box-archive text-base"></i> Download Arsip Angkatan
+        </button>
+    </div>
+</div>
 
                     <!-- PENGATURAN KOLOM NILAI DINAMIS TANPA BATAS -->
                     <div class="border-t border-slate-200 pt-4 space-y-4">
@@ -2745,6 +2780,311 @@ function getRataFromRow(row) {
 
             showToast(`Leger Nilai Excel Kelas ${kelas} berhasil diunduh!`, "success");
         }
+
+        // Helper pembentuk Workbook Excel Rekap Nilai Mapel (format identik menu Download Nilai)
+function buildWorkbookRekapNilaiMapel(mapelCode, kelas) {
+    const semAktif = masterData.config.SEMESTER_AKTIF || "1";
+    const mapelName = MASTER_MAPEL_NAME[mapelCode] || mapelCode;
+    const kolomLabels = getActiveKolomLabels();
+    const numCols = kolomLabels.length;
+
+    const listNilai = masterData.inputNilai.filter(r => 
+        String(r[3] || "").trim().toUpperCase() === String(mapelCode).trim().toUpperCase() &&
+        String(r[4] || "").trim() === String(semAktif).trim()
+    );
+
+    const listSiswaKelas = masterData.leger.slice(1).filter(r => String(r[3]).trim() === kelas);
+    if (listSiswaKelas.length === 0) return null;
+
+    const matchKelas = String(kelas).trim().toUpperCase().match(/^(XII|XI|X)/);
+    const prefixKelas = matchKelas ? matchKelas[0] : "";
+    const isKelasX = prefixKelas === "X";
+
+    const totalSiswaSatuAngkatan = masterData.leger.slice(1).filter(r => {
+        const k = String(r[3] || "").trim().toUpperCase();
+        return k.startsWith(prefixKelas + "-") || k.startsWith(prefixKelas + " ") || k === prefixKelas;
+    }).length;
+
+    const kuotaEligible = Math.ceil((totalSiswaSatuAngkatan || listSiswaKelas.length) * 0.4);
+
+    const startNilaiColLetter = getExcelColName(6);
+    const endNilaiColLetter = getExcelColName(6 + numCols - 1);
+    const rataColLetter = getExcelColName(6 + numCols);
+    const trenColLetter = getExcelColName(6 + numCols + 1);
+
+    const headers = ["NO", "NISN", "NAMA SISWA", "KELAS", "PERINGKAT ANGKATAN", "HISTORI RAPOR", ...kolomLabels, "RATA-RATA", "TREN"];
+    const dataExcel = [
+        [],
+        [`Rekap Nilai ${mapelName}`],
+        [`Kelas ${kelas}`],
+        [],
+        headers
+    ];
+
+    listSiswaKelas.forEach((s, idx) => {
+        const rowNum = idx + 6;
+        const nisn = String(s[0] || "").trim();
+        const nama = s[2];
+
+        const rankVal = parseInt(s[5]) || 0;
+        let rankText = "-";
+        if (!isKelasX && rankVal > 0) {
+            const isEligible = rankVal <= kuotaEligible;
+            rankText = `${rankVal}${isEligible ? " (Eligible)" : " (Reguler)"}`;
+        }
+
+        let histVal = 0;
+        for (let colIdx = 8; colIdx >= 4; colIdx--) {
+            const val = parseFloat(s[colIdx]);
+            if (!isNaN(val) && val > 0) {
+                histVal = Math.round(val);
+                break;
+            }
+        }
+
+        const rowNilai = listNilai.find(r => String(r[0]).trim() === nisn);
+        const extractedVals = extractNilaiArrayFromRow(rowNilai, numCols).map(v => {
+            const parsed = parseFloat(v);
+            return (!isNaN(parsed) && v !== "" && v !== "-") ? parsed : 0;
+        });
+
+        const strRumusRataRata = `IF(COUNT(${startNilaiColLetter}${rowNum}:${endNilaiColLetter}${rowNum})>0, ROUND(AVERAGE(${startNilaiColLetter}${rowNum}:${endNilaiColLetter}${rowNum}), 1), 0)`;
+        
+        let strRumusTren = "";
+        if (isKelasX) {
+            strRumusTren = `IF(${rataColLetter}${rowNum}=0, "-", IF(OR(MIN(${startNilaiColLetter}${rowNum}:${endNilaiColLetter}${rowNum})<75, ${rataColLetter}${rowNum}<75), "❌", "✔"))`;
+        } else {
+            strRumusTren = `IF(OR(${rataColLetter}${rowNum}=0, F${rowNum}=0), "-", IF((${rataColLetter}${rowNum}-F${rowNum})>0, CONCATENATE("▲ +", TEXT(${rataColLetter}${rowNum}-F${rowNum}, "0.0")), IF((${rataColLetter}${rowNum}-F${rowNum})<0, CONCATENATE("▼ ", TEXT(${rataColLetter}${rowNum}-F${rowNum}, "0.0")), "▬ 0.0")))`;
+        }
+
+        dataExcel.push([
+            idx + 1,
+            nisn,
+            nama,
+            kelas,
+            rankText,
+            histVal,
+            ...extractedVals,
+            { t: 'n', f: strRumusRataRata },
+            { t: 's', f: strRumusTren }
+        ]);
+    });
+
+    const ws = XLSX.utils.aoa_to_sheet(dataExcel);
+
+    const borderThin = {
+        top: { style: "thin", color: { rgb: "000000" } },
+        bottom: { style: "thin", color: { rgb: "000000" } },
+        left: { style: "thin", color: { rgb: "000000" } },
+        right: { style: "thin", color: { rgb: "000000" } }
+    };
+
+    if (ws["A2"]) ws["A2"].s = { font: { name: "Calibri", sz: 14, bold: true } };
+    if (ws["A3"]) ws["A3"].s = { font: { name: "Calibri", sz: 12, bold: true } };
+
+    const colLetters = headers.map((_, idx) => getExcelColName(idx));
+
+    colLetters.forEach(col => {
+        const cellRef = `${col}5`;
+        if (ws[cellRef]) {
+            const isColumnEF = (col === "E" || col === "F");
+            ws[cellRef].s = {
+                font: { name: "Calibri", sz: isColumnEF ? 9.5 : 11, bold: true, color: { rgb: "000000" } },
+                fill: { fgColor: { rgb: "B4D5E5" } },
+                alignment: { horizontal: "center", vertical: "center", wrapText: true },
+                border: borderThin
+            };
+        }
+    });
+
+    listSiswaKelas.forEach((s, idx) => {
+        const r = idx + 6;
+        const nisn = String(s[0] || "").trim();
+        const rowNilai = listNilai.find(rn => String(rn[0]).trim() === nisn);
+        const vals = extractNilaiArrayFromRow(rowNilai, numCols).map(v => {
+            const parsed = parseFloat(v);
+            return (!isNaN(parsed) && v !== "" && v !== "-") ? parsed : 0;
+        });
+
+        const avg = vals.length > 0 ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
+
+        let histVal = 0;
+        for (let colIdx = 8; colIdx >= 4; colIdx--) {
+            const val = parseFloat(s[colIdx]);
+            if (!isNaN(val) && val > 0) { histVal = Math.round(val); break; }
+        }
+
+        const isPass = isKelasX ? (avg >= 75 && vals.every(v => v >= 75)) : (avg >= histVal);
+        const rowBgColor = isPass ? "D9EAD3" : "F4CCCC";
+
+        const rankVal = parseInt(s[5]) || 0;
+        const isEligible = !isKelasX && rankVal > 0 && rankVal <= kuotaEligible;
+
+        colLetters.forEach((col) => {
+            const cellRef = `${col}${r}`;
+            if (!ws[cellRef]) return;
+
+            const isLeftAlign = (col === "C");
+            const isColumnEF = (col === "E" || col === "F");
+
+            ws[cellRef].s = {
+                font: { name: "Calibri", sz: isColumnEF ? 9 : 11 },
+                alignment: { horizontal: isLeftAlign ? "left" : "center", vertical: "center" },
+                border: borderThin
+            };
+
+            if (col === "E") {
+                if (isEligible) {
+                    ws[cellRef].s.fill = { fgColor: { rgb: "D9EAD3" } };
+                    ws[cellRef].s.font = { name: "Calibri", sz: 9, bold: true, color: { rgb: "274E13" } };
+                } else {
+                    ws[cellRef].s.fill = { fgColor: { rgb: "FFF2CC" } };
+                    ws[cellRef].s.font = { name: "Calibri", sz: 9, bold: true, color: { rgb: "1F497D" } };
+                }
+            }
+
+            if (col === "F") {
+                ws[cellRef].s.fill = { fgColor: { rgb: "B4D5E5" } };
+                ws[cellRef].s.font = { name: "Calibri", sz: 9 };
+            }
+
+            if (col === rataColLetter || col === trenColLetter) {
+                ws[cellRef].s.fill = { fgColor: { rgb: rowBgColor } };
+                if (col === trenColLetter) {
+                    ws[cellRef].s.font = { 
+                        name: "Calibri", 
+                        sz: 11, 
+                        bold: true, 
+                        color: { rgb: isPass ? "0070C0" : "C00000" } 
+                    };
+                }
+            }
+        });
+    });
+
+    ws['!cols'] = [
+        { wch: 6 },  // NO
+        { wch: 16 }, // NISN
+        { wch: 35 }, // NAMA
+        { wch: 10 }, // KELAS
+        { wch: 16 }, // PERINGKAT
+        { wch: 12 }, // HISTORI
+        ...kolomLabels.map(() => ({ wch: 11 })),
+        { wch: 14 }, // RATA-RATA
+        { wch: 10 }  // TREN
+    ];
+
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, `Nilai ${kelas}`);
+    return wb;
+}
+
+// Fungsi Utama Download Massal Per Angkatan dalam bentuk Arsip ZIP (WinRAR)
+async function downloadMassalNilaiAngkatanZip() {
+    const angkatan = document.getElementById("selectAngkatanDownloadMassal").value;
+    const modeFilter = document.getElementById("selectFilterMapelAngkatan").value;
+
+    if (!angkatan) {
+        showToast("Silakan pilih Angkatan (X, XI, atau XII) terlebih dahulu!", "warning");
+        return;
+    }
+
+    if (typeof JSZip === "undefined") {
+        showToast("Library JSZip belum dimuat. Periksa koneksi internet Anda!", "error");
+        return;
+    }
+
+    // Ambil seluruh kelas yang cocok dengan angkatan (misal: X-1..X-9 untuk angkatan X)
+    const allKelasAngkatan = [...new Set(masterData.leger.slice(1).map(r => String(r[3] || "").trim()))]
+        .filter(k => {
+            const match = k.toUpperCase().match(/^(XII|XI|X)\b/);
+            return match && match[1] === angkatan.toUpperCase();
+        })
+        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+
+    if (allKelasAngkatan.length === 0) {
+        showToast(`Tidak ditemukan data kelas untuk Angkatan ${angkatan}!`, "error");
+        return;
+    }
+
+    showLoadingOverlay(
+        `Mengemas Arsip Angkatan ${angkatan}...`,
+        `Sedang menyusun file Excel untuk ${allKelasAngkatan.length} kelas. Mohon tunggu sebentar.`
+    );
+
+    // Beri jeda singkat agar overlay loading sempat dirender browser
+    await new Promise(resolve => setTimeout(resolve, 100));
+
+    try {
+        const zip = new JSZip();
+        const semAktif = masterData.config.SEMESTER_AKTIF || "1";
+        const allMapelCodes = Object.keys(MASTER_MAPEL_NAME);
+        const numCols = getActiveKolomLabels().length;
+        let totalFileDibuat = 0;
+
+        for (const kelas of allKelasAngkatan) {
+            const folderKelas = zip.folder(`Kelas_${kelas}`);
+            const siswaKelasNisns = new Set(
+                masterData.leger.slice(1)
+                    .filter(r => String(r[3]).trim() === kelas)
+                    .map(r => String(r[0] || "").replace(/^'/, "").trim().padStart(10, "0"))
+            );
+
+            for (const mapelCode of allMapelCodes) {
+                if (modeFilter === "TERISI") {
+                    const adaNilaiDiKelasIni = masterData.inputNilai.some(r => {
+                        const rNisn = String(r[0] || "").replace(/^'/, "").trim().padStart(10, "0");
+                        const rMapel = String(r[3] || "").trim().toUpperCase();
+                        const rSem = String(r[4] || "").trim();
+                        if (!siswaKelasNisns.has(rNisn) || rMapel !== mapelCode.toUpperCase() || rSem !== String(semAktif)) {
+                            return false;
+                        }
+                        const vals = extractNilaiArrayFromRow(r, numCols);
+                        return vals.some(v => v !== "" && v !== null && v !== undefined && parseFloat(v) > 0);
+                    });
+
+                    if (!adaNilaiDiKelasIni) continue;
+                }
+
+                const wb = buildWorkbookRekapNilaiMapel(mapelCode, kelas);
+                if (!wb) continue;
+
+                const mapelName = MASTER_MAPEL_NAME[mapelCode] || mapelCode;
+                const cleanMapel = mapelName.replace(/[^a-zA-Z0-9]/g, '_');
+                const fileName = `Rekap_Nilai_${cleanMapel}_Kelas_${kelas}.xlsx`;
+
+                // Tulis workbook ke array buffer lalu masukkan ke folder kelas dalam arsip
+                const excelBuffer = XLSX.write(wb, { bookType: "xlsx", type: "array" });
+                folderKelas.file(fileName, excelBuffer);
+                totalFileDibuat++;
+            }
+        }
+
+        if (totalFileDibuat === 0) {
+            hideLoadingOverlay();
+            showToast(`Belum ada nilai yang terisi untuk Angkatan ${angkatan}!`, "warning");
+            return;
+        }
+
+        const contentBlob = await zip.generateAsync({ type: "blob" });
+        const downloadUrl = URL.createObjectURL(contentBlob);
+        const link = document.createElement("a");
+        link.href = downloadUrl;
+        link.download = `REKAP_NILAI_ANGKATAN_${angkatan}_SEM_${semAktif}.zip`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(downloadUrl);
+
+        showToast(`Berhasil mengunduh arsip berisi ${totalFileDibuat} file Excel untuk Angkatan ${angkatan}!`, "success");
+    } catch (err) {
+        console.error(err);
+        showToast("Terjadi kesalahan saat membuat arsip massal!", "error");
+    } finally {
+        hideLoadingOverlay();
+    }
+}
+        
     </script>
 
     <!-- FULLSCREEN LOADING OVERLAY & BLUR PROCESSOR -->
