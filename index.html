@@ -613,6 +613,44 @@
         // ============================================================
         // 1. HELPER KOLOM DINAMIS (INTI SISTEM TANPA BATAS KOLOM)
         // ============================================================
+        function getHistoriNilaiMapelLeger(studentRow, mapelCode) {
+            const DAFTAR_MAPEL_HEADER = [
+                "AGM", "PCSL", "BIND", "MTK", "BING", "PJOK", "SEJ", "SB", 
+                "IPA", "IPS", "BIO", "KIMIA", "FISIKA", "MATLAN", "BJPG", 
+                "PKWU", "SEJLNJT", "SOS", "EKO", "GEO", "INF"
+            ];
+            const RUMPUN_IPA = ["BIO", "KIMIA", "FISIKA"];
+            const RUMPUN_IPS = ["SOS", "EKO", "GEO", "SEJLNJT"];
+
+            const cariNilaiBlok = (headerTarget) => {
+                const idx = DAFTAR_MAPEL_HEADER.indexOf(headerTarget);
+                if (idx === -1) return 0;
+                const startCol = 6 + (idx * 6);
+                const endCol = startCol + 5;
+                for (let c = endCol; c >= startCol; c--) {
+                    const val = studentRow[c];
+                    if (val !== undefined && val !== "" && val !== null && parseFloat(val) > 0) {
+                        return parseFloat(val);
+                    }
+                }
+                return 0;
+            };
+
+            let targetHeader = String(mapelCode || "").trim().toUpperCase();
+            if (targetHeader.startsWith("AGM")) targetHeader = "AGM";
+            if (targetHeader === "KIM") targetHeader = "KIMIA";
+            if (targetHeader === "FIS") targetHeader = "FISIKA";
+
+            let nilai = cariNilaiBlok(targetHeader);
+            if (nilai === 0) {
+                if (RUMPUN_IPA.includes(targetHeader)) {
+                    nilai = cariNilaiBlok("IPA");
+                } else if (RUMPUN_IPS.includes(targetHeader)) {
+                    nilai = cariNilaiBlok("IPS");
+                }
+            }
+            return nilai;
+        }
         function getActiveKolomLabels() {
             if (masterData.config && masterData.config.KOLOM_NILAI) {
                 try {
@@ -1152,18 +1190,8 @@ function getRataFromRow(row) {
                     badgeEligible = `<span class="bg-slate-100 text-slate-600 text-[11px] font-bold px-2.5 py-1 rounded-full">Reguler</span>`;
                 }
 
-                let nilaiHistoriTerakhir = "-";
-                if (mapelIndex !== -1) {
-                    const startColIdx = 6 + (mapelIndex * 6);
-                    const endColIdx = startColIdx + 5;
-                    for (let c = endColIdx; c >= startColIdx; c--) {
-                        const val = s[c];
-                        if (val !== undefined && val !== "" && val !== null && parseFloat(val) > 0) {
-                            nilaiHistoriTerakhir = val;
-                            break;
-                        }
-                    }
-                }
+                const histNum = getHistoriNilaiMapelLeger(s, mapel);
+                const nilaiHistoriTerakhir = histNum > 0 ? histNum : "-";
 
                 const existing = (masterData.inputNilai || []).find(r => {
                     const rowNisn = String(r[0] || "").replace(/^'/, "").trim().padStart(10, "0");
@@ -2134,21 +2162,7 @@ function getRataFromRow(row) {
                             ? parseFloat((validNums.reduce((a, b) => a + b, 0) / validNums.length).toFixed(1)) 
                             : (parseFloat(getRataFromRow(nItem)) || 0);
 
-                        let targetHeader = mapelCode.startsWith("AGM") ? "AGM" : mapelCode;
-                        const mapelIndex = DAFTAR_MAPEL_HEADER.indexOf(targetHeader);
-                        let nilaiHistoriMapelIni = 0;
-
-                        if (mapelIndex !== -1) {
-                            const startColIdx = 6 + (mapelIndex * 6);
-                            const endColIdx = startColIdx + 5;
-                            for (let c = endColIdx; c >= startColIdx; c--) {
-                                const val = s[c];
-                                if (val !== undefined && val !== "" && val !== null && parseFloat(val) > 0) {
-                                    nilaiHistoriMapelIni = parseFloat(val);
-                                    break;
-                                }
-                            }
-                        }
+                        const nilaiHistoriMapelIni = getHistoriNilaiMapelLeger(s, mapelCode);
 
                         let trenVal = "-";
                         let trenClass = "text-slate-800";
