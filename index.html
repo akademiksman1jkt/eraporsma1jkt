@@ -2794,6 +2794,56 @@ function buildWorkbookRekapNilaiMapel(mapelCode, kelas) {
                 });
             });
 
+            // ============================================================
+    // CONDITIONAL FORMATTING DINAMIS EXCEL (BERUBAH OTOMATIS SAAT DIEDIT)
+    // ============================================================
+    const lastRow = listSiswaKelas.length + 5;
+    const rangeTarget = `${rataColLetter}6:${trenColLetter}${lastRow}`;
+
+    const ruleHijau = {
+        type: "expression",
+        priority: 1,
+        formula: isKelasX
+            ? [`AND($${rataColLetter}6>=75, MIN($${startNilaiColLetter}6:$${endNilaiColLetter}6)>=75)`]
+            : [`AND($${rataColLetter}6>0, $F6>0, $${rataColLetter}6>$F6)`],
+        style: {
+            fill: { type: "pattern", patternType: "solid", fgColor: { rgb: "D9EAD3" }, bgColor: { rgb: "D9EAD3" } },
+            font: { color: { rgb: "274E13" }, bold: true }
+        }
+    };
+
+    const ruleMerah = {
+        type: "expression",
+        priority: 2,
+        formula: isKelasX
+            ? [`AND($${rataColLetter}6>0, OR($${rataColLetter}6<75, MIN($${startNilaiColLetter}6:$${endNilaiColLetter}6)<75))`]
+            : [`AND($${rataColLetter}6>0, $F6>0, $${rataColLetter}6<$F6)`],
+        style: {
+            fill: { type: "pattern", patternType: "solid", fgColor: { rgb: "F4CCCC" }, bgColor: { rgb: "F4CCCC" } },
+            font: { color: { rgb: "C00000" }, bold: true }
+        }
+    };
+
+    const ruleNetral = {
+        type: "expression",
+        priority: 3,
+        formula: isKelasX
+            ? [`$${rataColLetter}6=0`]
+            : [`OR($${rataColLetter}6=0, $F6=0, $${rataColLetter}6=$F6)`],
+        style: {
+            fill: { type: "pattern", patternType: "solid", fgColor: { rgb: "FFFFFF" }, bgColor: { rgb: "FFFFFF" } },
+            font: { color: { rgb: "000000" }, bold: true }
+        }
+    };
+
+    ws['!conditionalFormatting'] = [
+        {
+            ref: rangeTarget,
+            rules: [ruleHijau, ruleMerah, ruleNetral]
+        }
+    ];
+    
+
             ws['!cols'] = [
                 { wch: 6 },  // NO
                 { wch: 16 }, // NISN
