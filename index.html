@@ -2620,7 +2620,24 @@ function getRataFromRow(row) {
         }
 
         // Helper pembentuk Workbook Excel Rekap Nilai Mapel (format identik menu Download Nilai)
-// Fungsi Utama Download Massal Per Angkatan dalam bentuk Arsip ZIP
+async function fetchExcelMapelAngkatanFromGAS(mapelCode, angkatan) {
+            const res = await fetch(`${API_URL}?action=exportExcelMapelAngkatan&mapelCode=${encodeURIComponent(mapelCode)}&angkatan=${encodeURIComponent(angkatan)}`);
+            const json = await res.json();
+            if (json.status !== "success") {
+                throw new Error(json.message || "Gagal membuat file Excel mapel di server!");
+            }
+
+            const byteCharacters = atob(json.base64);
+            const byteNumbers = new Array(byteCharacters.length);
+            for (let i = 0; i < byteCharacters.length; i++) {
+                byteNumbers[i] = byteCharacters.charCodeAt(i);
+            }
+            return {
+                fileName: json.fileName,
+                bytes: new Uint8Array(byteNumbers)
+            };
+        }
+
         async function downloadMassalNilaiAngkatanZip() {
             const angkatan = document.getElementById("selectAngkatanDownloadMassal").value;
             const modeFilter = document.getElementById("selectFilterMapelAngkatan").value;
@@ -2635,89 +2652,94 @@ function getRataFromRow(row) {
                 return;
             }
 
-            const allKelasAngkatan = [...new Set(masterData.leger.slice(1).map(r => String(r[3] || "").trim()))]
-                .filter(k => {
-                    const match = k.toUpperCase().match(/^(XII|XI|X)\b/);
-                    return match && match[1] === angkatan.toUpperCase();
-                })
-                .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+            const siswaAngkatanNisns = new Set(
+                masterData.leger.slice(1)
+                    .filter(r => {
+                        const match = String(r[3] || "").trim().toUpperCase().match(/^(XII|XI|X)\b/);
+                        return match && match[1] === angkatan.toUpperCase();
+                    })
+                    .map(r => String(r[0] || "").replace(/^'/, "").trim().padStart(10, "0"))
+            );
 
-            if (allKelasAngkatan.length === 0) {
-                showToast(`Tidak ditemukan data kelas untuk Angkatan ${angkatan}!`, "error");
+            if (siswaAngkatanNisns.size === 0) {
+                showToast(`Tidak ditemukan data siswa untuk Angkatan ${angkatan}!`, "error");
+                return;
+            }
+
+            const semAktif = masterData.config.SEMESTER_AKTIF || "1";
+            const allMapelCodes = Object.keys(MASTER_MAPEL_NAME);
+            const numCols = getActiveKolomLabels().length;
+            const daftarMapelTarget = [];
+
+            for (const mapelCode of allMapelCodes) {
+                if (modeFilter === "TERISI") {
+                    const adaNilaiDiAngkatanIni = masterData.inputNilai.some(r => {
+                        const rNisn = String(r[0] || "").replace(/^'/, "").trim().padStart(10, "0");
+                        const rMapel = String(r[3] || "").trim().toUpperCase();
+                        const rSem = String(r[4] || "").trim();
+                        if (!siswaAngkatanNisns.has(rNisn) || rMapel !== mapelCode.toUpperCase() || rSem !== String(semAktif)) {
+                            return false;
+                        }
+                        const vals = extractNilaiArrayFromRow(r, numCols);
+                        return vals.some(v => v !== "" && v !== null && v !== undefined && parseFloat(v) > 0);
+                    });
+
+                    if (!adaNilaiDiAngkatanIni) continue;
+                }
+
+                daftarMapelTarget.push(mapelCode);
+            }
+
+            if (daftarMapelTarget.length === 0) {
+                showToast(`Belum ada nilai yang terisi untuk Angkatan ${angkatan}!`, "warning");
                 return;
             }
 
             showLoadingOverlay(
-                `Mengemas Arsip Angkatan ${angkatan}...`,
-                `Menyiapkan daftar file untuk ${allKelasAngkatan.length} kelas. Mohon tunggu sebentar.`
+                `Mengemas Arsip Per Mapel Angkatan ${angkatan} (0/${daftarMapelTarget.length})...`,
+                `Setiap file Excel berisi seluruh kelas Angkatan ${angkatan} dalam tab terpisah.`
             );
 
             try {
                 const zip = new JSZip();
-                const semAktif = masterData.config.SEMESTER_AKTIF || "1";
-                const allMapelCodes = Object.keys(MASTER_MAPEL_NAME);
-                const numCols = getActiveKolomLabels().length;
-                const antreanTugas = [];
+                const CONCURRENCY = 5;
+                let selesai = 0;
+                let idxAntrean = 0;
 
-                for (const kelas of allKelasAngkatan) {
-                    const siswaKelasNisns = new Set(
-                        masterData.leger.slice(1)
-                            .filter(r => String(r[3]).trim() === kelas)
-                            .map(r => String(r[0] || "").replace(/^'/, "").trim().padStart(10, "0"))
-                    );
+                async function worker() {
+                    while (idxAntrean < daftarMapelTarget.length) {
+                        const cur = idxAntrean++;
+                        const mapelCode = daftarMapelTarget[cur];
 
-                    for (const mapelCode of allMapelCodes) {
-                        if (modeFilter === "TERISI") {
-                            const adaNilaiDiKelasIni = masterData.inputNilai.some(r => {
-                                const rNisn = String(r[0] || "").replace(/^'/, "").trim().padStart(10, "0");
-                                const rMapel = String(r[3] || "").trim().toUpperCase();
-                                const rSem = String(r[4] || "").trim();
-                                if (!siswaKelasNisns.has(rNisn) || rMapel !== mapelCode.toUpperCase() || rSem !== String(semAktif)) {
-                                    return false;
-                                }
-                                const vals = extractNilaiArrayFromRow(r, numCols);
-                                return vals.some(v => v !== "" && v !== null && v !== undefined && parseFloat(v) > 0);
-                            });
+                        const { fileName, bytes } = await fetchExcelMapelAngkatanFromGAS(mapelCode, angkatan);
+                        zip.file(fileName, bytes);
 
-                            if (!adaNilaiDiKelasIni) continue;
-                        }
-
-                        antreanTugas.push({ kelas, mapelCode });
+                        selesai++;
+                        showLoadingOverlay(
+                            `Mengemas Arsip Per Mapel Angkatan ${angkatan} (${selesai}/${daftarMapelTarget.length})...`,
+                            `Selesai memproses ${MASTER_MAPEL_NAME[mapelCode] || mapelCode}`
+                        );
                     }
                 }
 
-                if (antreanTugas.length === 0) {
-                    hideLoadingOverlay();
-                    showToast(`Belum ada nilai yang terisi untuk Angkatan ${angkatan}!`, "warning");
-                    return;
-                }
+                const workers = Array.from({ length: Math.min(CONCURRENCY, daftarMapelTarget.length) }, () => worker());
+                await Promise.all(workers);
 
-                let totalFileDibuat = 0;
-                for (const tugas of antreanTugas) {
-                    totalFileDibuat++;
-                    showLoadingOverlay(
-                        `Mengemas Arsip Angkatan ${angkatan} (${totalFileDibuat}/${antreanTugas.length})...`,
-                        `Memproses ${MASTER_MAPEL_NAME[tugas.mapelCode] || tugas.mapelCode} - Kelas ${tugas.kelas}`
-                    );
-
-                    const { fileName, bytes } = await fetchExcelBufferFromGAS(tugas.mapelCode, tugas.kelas);
-                    zip.folder(`Kelas_${tugas.kelas}`).file(fileName, bytes);
-                }
-
+                showLoadingOverlay("Membuat File ZIP...", "Mengompresi seluruh file Excel per mapel.");
                 const contentBlob = await zip.generateAsync({ type: "blob" });
                 const downloadUrl = URL.createObjectURL(contentBlob);
                 const link = document.createElement("a");
                 link.href = downloadUrl;
-                link.download = `REKAP_NILAI_ANGKATAN_${angkatan}_SEM_${semAktif}.zip`;
+                link.download = `REKAP_NILAI_PER_MAPEL_ANGKATAN_${angkatan}_SEM_${semAktif}.zip`;
                 document.body.appendChild(link);
                 link.click();
                 document.body.removeChild(link);
                 URL.revokeObjectURL(downloadUrl);
 
-                showToast(`Berhasil mengunduh arsip berisi ${totalFileDibuat} file Excel untuk Angkatan ${angkatan}!`, "success");
+                showToast(`Berhasil mengunduh arsip berisi ${selesai} file Excel per mapel untuk Angkatan ${angkatan}!`, "success");
             } catch (err) {
                 console.error(err);
-                showToast(err.message || "Terjadi kesalahan saat membuat arsip massal!", "error");
+                showToast(err.message || "Terjadi kesalahan saat membuat arsip per mapel!", "error");
             } finally {
                 hideLoadingOverlay();
             }
