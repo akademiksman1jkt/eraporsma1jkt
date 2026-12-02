@@ -1569,206 +1569,13 @@ function getRataFromRow(row) {
                 return;
             }
 
-            const semAktif = masterData.config.SEMESTER_AKTIF || "1";
-            const mapelName = MASTER_MAPEL_NAME[mapelCode] || mapelCode;
-            const kolomLabels = getActiveKolomLabels();
-            const numCols = kolomLabels.length;
-
-            const listNilai = masterData.inputNilai.filter(r => 
-                String(r[3] || "").trim().toUpperCase() === String(mapelCode).trim().toUpperCase() &&
-                String(r[4] || "").trim() === String(semAktif).trim()
-            );
-
-            const listSiswaKelas = masterData.leger.slice(1).filter(r => String(r[3]).trim() === kelas);
-
-            if (listSiswaKelas.length === 0) {
+            const wb = buildWorkbookRekapNilaiMapel(mapelCode, kelas);
+            if (!wb) {
                 showToast("Data siswa pada kelas tersebut tidak ditemukan!", "error");
                 return;
             }
 
-            const matchKelas = String(kelas).trim().toUpperCase().match(/^(XII|XI|X)/);
-            const prefixKelas = matchKelas ? matchKelas[0] : "";
-            const isKelasX = prefixKelas === "X";
-
-            const totalSiswaSatuAngkatan = masterData.leger.slice(1).filter(r => {
-                const k = String(r[3] || "").trim().toUpperCase();
-                return k.startsWith(prefixKelas + "-") || k.startsWith(prefixKelas + " ") || k === prefixKelas;
-            }).length;
-
-            const kuotaEligible = Math.ceil((totalSiswaSatuAngkatan || listSiswaKelas.length) * 0.4);
-
-            // Indeks huruf kolom dinamis
-            const startNilaiColLetter = getExcelColName(6); // G
-            const endNilaiColLetter = getExcelColName(6 + numCols - 1);
-            const rataColLetter = getExcelColName(6 + numCols);
-            const trenColLetter = getExcelColName(6 + numCols + 1);
-
-            const headers = ["NO", "NISN", "NAMA SISWA", "KELAS", "PERINGKAT ANGKATAN", "HISTORI RAPOR", ...kolomLabels, "RATA-RATA", "TREN"];
-            const dataExcel = [
-                [],
-                [`Rekap Nilai ${mapelName}`],
-                [`Kelas ${kelas}`],
-                [],
-                headers
-            ];
-
-            listSiswaKelas.forEach((s, idx) => {
-                const rowNum = idx + 6;
-                const nisn = String(s[0] || "").trim();
-                const nama = s[2];
-
-                const rankVal = parseInt(s[5]) || 0;
-                let rankText = "-";
-                if (!isKelasX && rankVal > 0) {
-                    const isEligible = rankVal <= kuotaEligible;
-                    rankText = `${rankVal}${isEligible ? " (Eligible)" : " (Reguler)"}`;
-                }
-
-                let histVal = 0;
-                for (let colIdx = 8; colIdx >= 4; colIdx--) {
-                    const val = parseFloat(s[colIdx]);
-                    if (!isNaN(val) && val > 0) {
-                        histVal = Math.round(val);
-                        break;
-                    }
-                }
-
-                const rowNilai = listNilai.find(r => String(r[0]).trim() === nisn);
-                const extractedVals = extractNilaiArrayFromRow(rowNilai, numCols).map(v => {
-                    const parsed = parseFloat(v);
-                    return (!isNaN(parsed) && v !== "" && v !== "-") ? parsed : 0;
-                });
-
-                const strRumusRataRata = `IF(COUNT(${startNilaiColLetter}${rowNum}:${endNilaiColLetter}${rowNum})>0, ROUND(AVERAGE(${startNilaiColLetter}${rowNum}:${endNilaiColLetter}${rowNum}), 1), 0)`;
-                
-                let strRumusTren = "";
-                if (isKelasX) {
-                    strRumusTren = `IF(${rataColLetter}${rowNum}=0, "-", IF(OR(MIN(${startNilaiColLetter}${rowNum}:${endNilaiColLetter}${rowNum})<75, ${rataColLetter}${rowNum}<75), "❌", "✔"))`;
-                } else {
-                    strRumusTren = `IF(OR(${rataColLetter}${rowNum}=0, F${rowNum}=0), "-", IF((${rataColLetter}${rowNum}-F${rowNum})>0, CONCATENATE("▲ +", TEXT(${rataColLetter}${rowNum}-F${rowNum}, "0.0")), IF((${rataColLetter}${rowNum}-F${rowNum})<0, CONCATENATE("▼ ", TEXT(${rataColLetter}${rowNum}-F${rowNum}, "0.0")), "▬ 0.0")))`;
-                }
-
-                dataExcel.push([
-                    idx + 1,
-                    nisn,
-                    nama,
-                    kelas,
-                    rankText,
-                    histVal,
-                    ...extractedVals,
-                    { t: 'n', f: strRumusRataRata },
-                    { t: 's', f: strRumusTren }
-                ]);
-            });
-
-            const ws = XLSX.utils.aoa_to_sheet(dataExcel);
-
-            const borderThin = {
-                top: { style: "thin", color: { rgb: "000000" } },
-                bottom: { style: "thin", color: { rgb: "000000" } },
-                left: { style: "thin", color: { rgb: "000000" } },
-                right: { style: "thin", color: { rgb: "000000" } }
-            };
-
-            if (ws["A2"]) ws["A2"].s = { font: { name: "Calibri", sz: 14, bold: true } };
-            if (ws["A3"]) ws["A3"].s = { font: { name: "Calibri", sz: 12, bold: true } };
-
-            const colLetters = headers.map((_, idx) => getExcelColName(idx));
-
-            colLetters.forEach(col => {
-                const cellRef = `${col}5`;
-                if (ws[cellRef]) {
-                    const isColumnEF = (col === "E" || col === "F");
-                    ws[cellRef].s = {
-                        font: { name: "Calibri", sz: isColumnEF ? 9.5 : 11, bold: true, color: { rgb: "000000" } },
-                        fill: { fgColor: { rgb: "B4D5E5" } },
-                        alignment: { horizontal: "center", vertical: "center", wrapText: true },
-                        border: borderThin
-                    };
-                }
-            });
-
-            listSiswaKelas.forEach((s, idx) => {
-                const r = idx + 6;
-                const nisn = String(s[0] || "").trim();
-                const rowNilai = listNilai.find(rn => String(rn[0]).trim() === nisn);
-                const vals = extractNilaiArrayFromRow(rowNilai, numCols).map(v => {
-                    const parsed = parseFloat(v);
-                    return (!isNaN(parsed) && v !== "" && v !== "-") ? parsed : 0;
-                });
-
-                const avg = vals.length > 0 ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
-
-                let histVal = 0;
-                for (let colIdx = 8; colIdx >= 4; colIdx--) {
-                    const val = parseFloat(s[colIdx]);
-                    if (!isNaN(val) && val > 0) { histVal = Math.round(val); break; }
-                }
-
-                const isPass = isKelasX ? (avg >= 75 && vals.every(v => v >= 75)) : (avg >= histVal);
-                const rowBgColor = isPass ? "D9EAD3" : "F4CCCC";
-
-                const rankVal = parseInt(s[5]) || 0;
-                const isEligible = !isKelasX && rankVal > 0 && rankVal <= kuotaEligible;
-
-                colLetters.forEach((col) => {
-                    const cellRef = `${col}${r}`;
-                    if (!ws[cellRef]) return;
-
-                    const isLeftAlign = (col === "C");
-                    const isColumnEF = (col === "E" || col === "F");
-
-                    ws[cellRef].s = {
-                        font: { name: "Calibri", sz: isColumnEF ? 9 : 11 },
-                        alignment: { horizontal: isLeftAlign ? "left" : "center", vertical: "center" },
-                        border: borderThin
-                    };
-
-                    if (col === "E") {
-                        if (isEligible) {
-                            ws[cellRef].s.fill = { fgColor: { rgb: "D9EAD3" } };
-                            ws[cellRef].s.font = { name: "Calibri", sz: 9, bold: true, color: { rgb: "274E13" } };
-                        } else {
-                            ws[cellRef].s.fill = { fgColor: { rgb: "FFF2CC" } };
-                            ws[cellRef].s.font = { name: "Calibri", sz: 9, bold: true, color: { rgb: "1F497D" } };
-                        }
-                    }
-
-                    if (col === "F") {
-                        ws[cellRef].s.fill = { fgColor: { rgb: "B4D5E5" } };
-                        ws[cellRef].s.font = { name: "Calibri", sz: 9 };
-                    }
-
-                    if (col === rataColLetter || col === trenColLetter) {
-                        ws[cellRef].s.fill = { fgColor: { rgb: rowBgColor } };
-                        if (col === trenColLetter) {
-                            ws[cellRef].s.font = { 
-                                name: "Calibri", 
-                                sz: 11, 
-                                bold: true, 
-                                color: { rgb: isPass ? "0070C0" : "C00000" } 
-                            };
-                        }
-                    }
-                });
-            });
-
-            const dynamicColWidths = [
-                { wch: 6 },  // NO
-                { wch: 16 }, // NISN
-                { wch: 35 }, // NAMA
-                { wch: 10 }, // KELAS
-                { wch: 16 }, // PERINGKAT
-                { wch: 12 }, // HISTORI
-                ...kolomLabels.map(() => ({ wch: 11 })),
-                { wch: 14 }, // RATA-RATA
-                { wch: 10 }  // TREN
-            ];
-            ws['!cols'] = dynamicColWidths;
-
-            const wb = XLSX.utils.book_new();
-            XLSX.utils.book_append_sheet(wb, ws, `Nilai ${kelas}`);
-
+            const mapelName = MASTER_MAPEL_NAME[mapelCode] || mapelCode;
             const cleanMapel = mapelName.replace(/[^a-zA-Z0-9]/g, '_');
             XLSX.writeFile(wb, `Rekap_Nilai_${cleanMapel}_Kelas_${kelas}.xlsx`);
 
@@ -2783,201 +2590,226 @@ function getRataFromRow(row) {
 
         // Helper pembentuk Workbook Excel Rekap Nilai Mapel (format identik menu Download Nilai)
 function buildWorkbookRekapNilaiMapel(mapelCode, kelas) {
-    const semAktif = masterData.config.SEMESTER_AKTIF || "1";
-    const mapelName = MASTER_MAPEL_NAME[mapelCode] || mapelCode;
-    const kolomLabels = getActiveKolomLabels();
-    const numCols = kolomLabels.length;
+            const semAktif = masterData.config.SEMESTER_AKTIF || "1";
+            const mapelName = MASTER_MAPEL_NAME[mapelCode] || mapelCode;
+            const kolomLabels = getActiveKolomLabels();
+            const numCols = kolomLabels.length;
 
-    const listNilai = masterData.inputNilai.filter(r => 
-        String(r[3] || "").trim().toUpperCase() === String(mapelCode).trim().toUpperCase() &&
-        String(r[4] || "").trim() === String(semAktif).trim()
-    );
+            const listNilai = masterData.inputNilai.filter(r => 
+                String(r[3] || "").trim().toUpperCase() === String(mapelCode).trim().toUpperCase() &&
+                String(r[4] || "").trim() === String(semAktif).trim()
+            );
 
-    const listSiswaKelas = masterData.leger.slice(1).filter(r => String(r[3]).trim() === kelas);
-    if (listSiswaKelas.length === 0) return null;
+            const listSiswaKelas = masterData.leger.slice(1).filter(r => String(r[3]).trim() === kelas);
+            if (listSiswaKelas.length === 0) return null;
 
-    const matchKelas = String(kelas).trim().toUpperCase().match(/^(XII|XI|X)/);
-    const prefixKelas = matchKelas ? matchKelas[0] : "";
-    const isKelasX = prefixKelas === "X";
+            const matchKelas = String(kelas).trim().toUpperCase().match(/^(XII|XI|X)/);
+            const prefixKelas = matchKelas ? matchKelas[0] : "";
+            const isKelasX = prefixKelas === "X";
 
-    const totalSiswaSatuAngkatan = masterData.leger.slice(1).filter(r => {
-        const k = String(r[3] || "").trim().toUpperCase();
-        return k.startsWith(prefixKelas + "-") || k.startsWith(prefixKelas + " ") || k === prefixKelas;
-    }).length;
+            const totalSiswaSatuAngkatan = masterData.leger.slice(1).filter(r => {
+                const k = String(r[3] || "").trim().toUpperCase();
+                return k.startsWith(prefixKelas + "-") || k.startsWith(prefixKelas + " ") || k === prefixKelas;
+            }).length;
 
-    const kuotaEligible = Math.ceil((totalSiswaSatuAngkatan || listSiswaKelas.length) * 0.4);
+            const kuotaEligible = Math.ceil((totalSiswaSatuAngkatan || listSiswaKelas.length) * 0.4);
 
-    const startNilaiColLetter = getExcelColName(6);
-    const endNilaiColLetter = getExcelColName(6 + numCols - 1);
-    const rataColLetter = getExcelColName(6 + numCols);
-    const trenColLetter = getExcelColName(6 + numCols + 1);
+            const startNilaiColLetter = getExcelColName(6);
+            const endNilaiColLetter = getExcelColName(6 + numCols - 1);
+            const rataColLetter = getExcelColName(6 + numCols);
+            const trenColLetter = getExcelColName(6 + numCols + 1);
 
-    const headers = ["NO", "NISN", "NAMA SISWA", "KELAS", "PERINGKAT ANGKATAN", "HISTORI RAPOR", ...kolomLabels, "RATA-RATA", "TREN"];
-    const dataExcel = [
-        [],
-        [`Rekap Nilai ${mapelName}`],
-        [`Kelas ${kelas}`],
-        [],
-        headers
-    ];
+            const headers = ["NO", "NISN", "NAMA SISWA", "KELAS", "PERINGKAT ANGKATAN", "HISTORI RAPOR", ...kolomLabels, "RATA-RATA", "TREN"];
+            const dataExcel = [
+                [],
+                [`Rekap Nilai ${mapelName}`],
+                [`Kelas ${kelas}`],
+                [],
+                headers
+            ];
 
-    listSiswaKelas.forEach((s, idx) => {
-        const rowNum = idx + 6;
-        const nisn = String(s[0] || "").trim();
-        const nama = s[2];
+            listSiswaKelas.forEach((s, idx) => {
+                const rowNum = idx + 6;
+                const nisn = String(s[0] || "").trim();
+                const nama = s[2];
 
-        const rankVal = parseInt(s[5]) || 0;
-        let rankText = "-";
-        if (!isKelasX && rankVal > 0) {
-            const isEligible = rankVal <= kuotaEligible;
-            rankText = `${rankVal}${isEligible ? " (Eligible)" : " (Reguler)"}`;
-        }
-
-        let histVal = 0;
-        for (let colIdx = 8; colIdx >= 4; colIdx--) {
-            const val = parseFloat(s[colIdx]);
-            if (!isNaN(val) && val > 0) {
-                histVal = Math.round(val);
-                break;
-            }
-        }
-
-        const rowNilai = listNilai.find(r => String(r[0]).trim() === nisn);
-        const extractedVals = extractNilaiArrayFromRow(rowNilai, numCols).map(v => {
-            const parsed = parseFloat(v);
-            return (!isNaN(parsed) && v !== "" && v !== "-") ? parsed : 0;
-        });
-
-        const strRumusRataRata = `IF(COUNT(${startNilaiColLetter}${rowNum}:${endNilaiColLetter}${rowNum})>0, ROUND(AVERAGE(${startNilaiColLetter}${rowNum}:${endNilaiColLetter}${rowNum}), 1), 0)`;
-        
-        let strRumusTren = "";
-        if (isKelasX) {
-            strRumusTren = `IF(${rataColLetter}${rowNum}=0, "-", IF(OR(MIN(${startNilaiColLetter}${rowNum}:${endNilaiColLetter}${rowNum})<75, ${rataColLetter}${rowNum}<75), "❌", "✔"))`;
-        } else {
-            strRumusTren = `IF(OR(${rataColLetter}${rowNum}=0, F${rowNum}=0), "-", IF((${rataColLetter}${rowNum}-F${rowNum})>0, CONCATENATE("▲ +", TEXT(${rataColLetter}${rowNum}-F${rowNum}, "0.0")), IF((${rataColLetter}${rowNum}-F${rowNum})<0, CONCATENATE("▼ ", TEXT(${rataColLetter}${rowNum}-F${rowNum}, "0.0")), "▬ 0.0")))`;
-        }
-
-        dataExcel.push([
-            idx + 1,
-            nisn,
-            nama,
-            kelas,
-            rankText,
-            histVal,
-            ...extractedVals,
-            { t: 'n', f: strRumusRataRata },
-            { t: 's', f: strRumusTren }
-        ]);
-    });
-
-    const ws = XLSX.utils.aoa_to_sheet(dataExcel);
-
-    const borderThin = {
-        top: { style: "thin", color: { rgb: "000000" } },
-        bottom: { style: "thin", color: { rgb: "000000" } },
-        left: { style: "thin", color: { rgb: "000000" } },
-        right: { style: "thin", color: { rgb: "000000" } }
-    };
-
-    if (ws["A2"]) ws["A2"].s = { font: { name: "Calibri", sz: 14, bold: true } };
-    if (ws["A3"]) ws["A3"].s = { font: { name: "Calibri", sz: 12, bold: true } };
-
-    const colLetters = headers.map((_, idx) => getExcelColName(idx));
-
-    colLetters.forEach(col => {
-        const cellRef = `${col}5`;
-        if (ws[cellRef]) {
-            const isColumnEF = (col === "E" || col === "F");
-            ws[cellRef].s = {
-                font: { name: "Calibri", sz: isColumnEF ? 9.5 : 11, bold: true, color: { rgb: "000000" } },
-                fill: { fgColor: { rgb: "B4D5E5" } },
-                alignment: { horizontal: "center", vertical: "center", wrapText: true },
-                border: borderThin
-            };
-        }
-    });
-
-    listSiswaKelas.forEach((s, idx) => {
-        const r = idx + 6;
-        const nisn = String(s[0] || "").trim();
-        const rowNilai = listNilai.find(rn => String(rn[0]).trim() === nisn);
-        const vals = extractNilaiArrayFromRow(rowNilai, numCols).map(v => {
-            const parsed = parseFloat(v);
-            return (!isNaN(parsed) && v !== "" && v !== "-") ? parsed : 0;
-        });
-
-        const avg = vals.length > 0 ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
-
-        let histVal = 0;
-        for (let colIdx = 8; colIdx >= 4; colIdx--) {
-            const val = parseFloat(s[colIdx]);
-            if (!isNaN(val) && val > 0) { histVal = Math.round(val); break; }
-        }
-
-        const isPass = isKelasX ? (avg >= 75 && vals.every(v => v >= 75)) : (avg >= histVal);
-        const rowBgColor = isPass ? "D9EAD3" : "F4CCCC";
-
-        const rankVal = parseInt(s[5]) || 0;
-        const isEligible = !isKelasX && rankVal > 0 && rankVal <= kuotaEligible;
-
-        colLetters.forEach((col) => {
-            const cellRef = `${col}${r}`;
-            if (!ws[cellRef]) return;
-
-            const isLeftAlign = (col === "C");
-            const isColumnEF = (col === "E" || col === "F");
-
-            ws[cellRef].s = {
-                font: { name: "Calibri", sz: isColumnEF ? 9 : 11 },
-                alignment: { horizontal: isLeftAlign ? "left" : "center", vertical: "center" },
-                border: borderThin
-            };
-
-            if (col === "E") {
-                if (isEligible) {
-                    ws[cellRef].s.fill = { fgColor: { rgb: "D9EAD3" } };
-                    ws[cellRef].s.font = { name: "Calibri", sz: 9, bold: true, color: { rgb: "274E13" } };
-                } else {
-                    ws[cellRef].s.fill = { fgColor: { rgb: "FFF2CC" } };
-                    ws[cellRef].s.font = { name: "Calibri", sz: 9, bold: true, color: { rgb: "1F497D" } };
+                const rankVal = parseInt(s[5]) || 0;
+                let rankText = "-";
+                if (!isKelasX && rankVal > 0) {
+                    const isEligible = rankVal <= kuotaEligible;
+                    rankText = `${rankVal}${isEligible ? " (Eligible)" : " (Reguler)"}`;
                 }
-            }
 
-            if (col === "F") {
-                ws[cellRef].s.fill = { fgColor: { rgb: "B4D5E5" } };
-                ws[cellRef].s.font = { name: "Calibri", sz: 9 };
-            }
+                let histVal = 0;
+                for (let colIdx = 8; colIdx >= 4; colIdx--) {
+                    const val = parseFloat(s[colIdx]);
+                    if (!isNaN(val) && val > 0) {
+                        histVal = Math.round(val);
+                        break;
+                    }
+                }
 
-            if (col === rataColLetter || col === trenColLetter) {
-                ws[cellRef].s.fill = { fgColor: { rgb: rowBgColor } };
-                if (col === trenColLetter) {
-                    ws[cellRef].s.font = { 
-                        name: "Calibri", 
-                        sz: 11, 
-                        bold: true, 
-                        color: { rgb: isPass ? "0070C0" : "C00000" } 
+                const rowNilai = listNilai.find(r => String(r[0]).trim() === nisn);
+                const extractedVals = extractNilaiArrayFromRow(rowNilai, numCols).map(v => {
+                    const parsed = parseFloat(v);
+                    return (!isNaN(parsed) && v !== "" && v !== "-" && parsed > 0) ? parsed : "";
+                });
+
+                const strRumusRataRata = `IF(COUNT(${startNilaiColLetter}${rowNum}:${endNilaiColLetter}${rowNum})>0, ROUND(AVERAGE(${startNilaiColLetter}${rowNum}:${endNilaiColLetter}${rowNum}), 1), 0)`;
+                
+                let strRumusTren = "";
+                if (isKelasX) {
+                    strRumusTren = `IF(${rataColLetter}${rowNum}=0, "-", IF(OR(MIN(${startNilaiColLetter}${rowNum}:${endNilaiColLetter}${rowNum})<75, ${rataColLetter}${rowNum}<75), "❌", "✔"))`;
+                } else {
+                    strRumusTren = `IF(OR(${rataColLetter}${rowNum}=0, F${rowNum}=0), "-", IF((${rataColLetter}${rowNum}-F${rowNum})>0, CONCATENATE("▲ +", TEXT(${rataColLetter}${rowNum}-F${rowNum}, "0.0")), IF((${rataColLetter}${rowNum}-F${rowNum})<0, CONCATENATE("▼ ", TEXT(${rataColLetter}${rowNum}-F${rowNum}, "0.0")), "▬ 0.0")))`;
+                }
+
+                dataExcel.push([
+                    idx + 1,
+                    nisn,
+                    nama,
+                    kelas,
+                    rankText,
+                    histVal,
+                    ...extractedVals,
+                    { t: 'n', f: strRumusRataRata },
+                    { t: 's', f: strRumusTren }
+                ]);
+            });
+
+            const ws = XLSX.utils.aoa_to_sheet(dataExcel);
+
+            const borderThin = {
+                top: { style: "thin", color: { rgb: "000000" } },
+                bottom: { style: "thin", color: { rgb: "000000" } },
+                left: { style: "thin", color: { rgb: "000000" } },
+                right: { style: "thin", color: { rgb: "000000" } }
+            };
+
+            if (ws["A2"]) ws["A2"].s = { font: { name: "Calibri", sz: 14, bold: true } };
+            if (ws["A3"]) ws["A3"].s = { font: { name: "Calibri", sz: 12, bold: true } };
+
+            const colLetters = headers.map((_, idx) => getExcelColName(idx));
+
+            colLetters.forEach(col => {
+                const cellRef = `${col}5`;
+                if (ws[cellRef]) {
+                    const isColumnEF = (col === "E" || col === "F");
+                    ws[cellRef].s = {
+                        font: { name: "Calibri", sz: isColumnEF ? 9.5 : 11, bold: true, color: { rgb: "000000" } },
+                        fill: { fgColor: { rgb: "B4D5E5" } },
+                        alignment: { horizontal: "center", vertical: "center", wrapText: true },
+                        border: borderThin
                     };
                 }
-            }
-        });
-    });
+            });
 
-    ws['!cols'] = [
-        { wch: 6 },  // NO
-        { wch: 16 }, // NISN
-        { wch: 35 }, // NAMA
-        { wch: 10 }, // KELAS
-        { wch: 16 }, // PERINGKAT
-        { wch: 12 }, // HISTORI
-        ...kolomLabels.map(() => ({ wch: 11 })),
-        { wch: 14 }, // RATA-RATA
-        { wch: 10 }  // TREN
-    ];
+            listSiswaKelas.forEach((s, idx) => {
+                const r = idx + 6;
+                const nisn = String(s[0] || "").trim();
+                const rowNilai = listNilai.find(rn => String(rn[0]).trim() === nisn);
+                
+                const rawExtracted = extractNilaiArrayFromRow(rowNilai, numCols);
+                const valsFilled = rawExtracted
+                    .map(v => parseFloat(v))
+                    .filter(v => !isNaN(v) && v > 0);
 
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, `Nilai ${kelas}`);
-    return wb;
-}
+                const allZeroOrEmpty = valsFilled.length === 0;
+                const avgRaw = !allZeroOrEmpty ? (valsFilled.reduce((a, b) => a + b, 0) / valsFilled.length) : 0;
+                const avg = parseFloat(avgRaw.toFixed(1));
+
+                let histVal = 0;
+                for (let colIdx = 8; colIdx >= 4; colIdx--) {
+                    const val = parseFloat(s[colIdx]);
+                    if (!isNaN(val) && val > 0) { histVal = Math.round(val); break; }
+                }
+
+                let isGreen = false;
+                let isRed = false;
+
+                if (isKelasX) {
+                    if (!allZeroOrEmpty && avg > 0) {
+                        const adaNilaiMerah = valsFilled.some(v => v < 75);
+                        if (!adaNilaiMerah && avg >= 75) {
+                            isGreen = true; // Tanda ✔ -> Hijau, Teks Hitam
+                        } else {
+                            isRed = true;   // Tanda ❌ -> Merah Muda
+                        }
+                    }
+                } else {
+                    if (avg > 0 && histVal > 0) {
+                        const diff = parseFloat((avg - histVal).toFixed(1));
+                        if (diff > 0) {
+                            isGreen = true; // Tanda ▲ -> Hijau, Teks Hitam
+                        } else if (diff < 0) {
+                            isRed = true;   // Tanda ▼ -> Merah Muda
+                        }
+                    }
+                }
+
+                let statusBgColor = "FFFFFF";
+                if (isGreen) statusBgColor = "D9EAD3";
+                else if (isRed) statusBgColor = "F4CCCC";
+
+                const rankVal = parseInt(s[5]) || 0;
+                const isEligible = !isKelasX && rankVal > 0 && rankVal <= kuotaEligible;
+
+                colLetters.forEach((col) => {
+                    const cellRef = `${col}${r}`;
+                    if (!ws[cellRef]) return;
+
+                    const isLeftAlign = (col === "C");
+                    const isColumnEF = (col === "E" || col === "F");
+
+                    ws[cellRef].s = {
+                        font: { name: "Calibri", sz: isColumnEF ? 9 : 11, color: { rgb: "000000" } },
+                        alignment: { horizontal: isLeftAlign ? "left" : "center", vertical: "center" },
+                        border: borderThin
+                    };
+
+                    if (col === "E") {
+                        if (isEligible) {
+                            ws[cellRef].s.fill = { fgColor: { rgb: "D9EAD3" } };
+                            ws[cellRef].s.font = { name: "Calibri", sz: 9, bold: true, color: { rgb: "274E13" } };
+                        } else {
+                            ws[cellRef].s.fill = { fgColor: { rgb: "FFF2CC" } };
+                            ws[cellRef].s.font = { name: "Calibri", sz: 9, bold: true, color: { rgb: "1F497D" } };
+                        }
+                    }
+
+                    if (col === "F") {
+                        ws[cellRef].s.fill = { fgColor: { rgb: "B4D5E5" } };
+                        ws[cellRef].s.font = { name: "Calibri", sz: 9, color: { rgb: "000000" } };
+                    }
+
+                    if (col === rataColLetter || col === trenColLetter) {
+                        ws[cellRef].s.fill = { fgColor: { rgb: statusBgColor } };
+                        ws[cellRef].s.font = { 
+                            name: "Calibri", 
+                            sz: 11, 
+                            bold: true, 
+                            color: { rgb: isRed ? "C00000" : "000000" } 
+                        };
+                    }
+                });
+            });
+
+            ws['!cols'] = [
+                { wch: 6 },  // NO
+                { wch: 16 }, // NISN
+                { wch: 35 }, // NAMA
+                { wch: 10 }, // KELAS
+                { wch: 16 }, // PERINGKAT
+                { wch: 12 }, // HISTORI
+                ...kolomLabels.map(() => ({ wch: 11 })),
+                { wch: 14 }, // RATA-RATA
+                { wch: 10 }  // TREN
+            ];
+
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, `Nilai ${kelas}`);
+            return wb;
+        }
 
 // Fungsi Utama Download Massal Per Angkatan dalam bentuk Arsip ZIP (WinRAR)
 async function downloadMassalNilaiAngkatanZip() {
